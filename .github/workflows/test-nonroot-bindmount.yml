@@ -1,0 +1,39 @@
+name: Verify non-root dev container can write bind-mounted src (temporary)
+
+# TEMPORARY verification workflow. Checks that the dev Dockerfile's USER node
+# (added in fbdb2dfaa4) can still write into the host-bind-mounted src/ directory
+# (docker/docker-compose.yml mounts ../src:/app/src) on a real Linux runner, since
+# this is what scripts/base-href.ts and webpack/webpack.browser.ts's devServer
+# middleware do on every container start. Safe to delete this workflow once verified.
+
+on:
+  push:
+    branches:
+      - test/verify-nonroot-bindmount-ci
+  workflow_dispatch:
+
+jobs:
+  test-bindmount-write:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show runner user and checked-out directory permissions
+        run: |
+          id
+          ls -ln src/assets
+
+      - name: Build dev Dockerfile
+        run: docker build -f Dockerfile -t dspace-angular-test .
+
+      - name: Show image's default user
+        run: docker run --rm dspace-angular-test id
+
+      - name: Simulate runtime write into bind-mounted src/assets (as image default user)
+        run: |
+          docker run --rm -v "${{ github.workspace }}/src:/app/src" dspace-angular-test \
+            sh -c 'id; touch /app/src/assets/__ci_write_test.json && echo WRITE_SUCCEEDED || (echo WRITE_FAILED; exit 1)'
+
+      - name: Cleanup
+        if: always()
+        run: rm -f src/assets/__ci_write_test.json
