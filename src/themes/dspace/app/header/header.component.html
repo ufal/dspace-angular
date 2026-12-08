@@ -2,4 +2,16 @@
   <ds-clarin-navbar-top></ds-clarin-navbar-top>
   <!-- renders only while an administrator impersonates an EPerson (button to stop impersonating) -->
   <ds-impersonate-navbar></ds-impersonate-navbar>
+  <div class="lindat-common2 lindat-common-header">
+    <!-- role="presentation": a nested header must not register a second banner landmark (axe);
+         the element itself stays <header> because the lindat-common stylesheet targets it by element -->
+    <header role="presentation" data-version="3.0.5" data-build="05eff1186f12528f221a63b021c7b7dc81301429">
+      <nav class="lindat-navbar lindat-navbar-expand-lg lindat-justify-content-between lindat-navbar-dark ">
+        <button class="lindat-navbar-toggler" type="button" data-toggle="collapse" data-target=".lindat-navbar-collapse" aria-controls="lindat-navbar-collapse" aria-expanded="false" aria-label="Toggle navigation"
+                onclick="this.parentNode.querySelector('.lindat-navbar-toggler+div.lindat-collapse.lindat-navbar-collapse').classList.toggle('lindat-show')">
+          <span class="lindat-navbar-toggler-icon"></span>
+        </button>
+      </nav>
+    </header>
+  </div>
 </header>
