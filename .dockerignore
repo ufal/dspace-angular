@@ -13,6 +13,7 @@ tsd_typings
 coverage
 __build__
 __server_build__
+.angular
 
 # Node
 *.log
