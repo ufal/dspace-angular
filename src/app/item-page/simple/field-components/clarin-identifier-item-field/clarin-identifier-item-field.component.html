@@ -1,0 +1,11 @@
+<!-- Render nothing until there is a label for the link: an anchor with no text is a nameless link. -->
+@if (prettifiedIdentifier | async; as identifierLabel) {
+  <div class="justify-content-between d-flex">
+    <a [href]="identifier">{{ identifierLabel }}</a>
+    <button type="button" class="copy-button" (click)="copyToClipboard(identifier)"
+            [attr.aria-label]="('item.page.identifier.copy.button' | translate) + ' ' + identifierLabel"
+            [ngbTooltip]="'Copied!'" #copyButton="ngbTooltip">
+      <i class="far fa-copy" aria-hidden="true"></i>
+    </button>
+  </div>
+}

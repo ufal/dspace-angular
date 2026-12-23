@@ -4,6 +4,11 @@ export const environment: Partial<BuildConfig> = {
   production: true,
 
   // Angular SSR (Server Side Rendering) settings
+  //
+  // NOTE (CLARIN/LINDAT port): a transiently failing HAL root-endpoint request during the server
+  // render used to get cached and poison every root-link lookup in that render (HTTP 500 on all
+  // SSR pages). HALEndpointService now retries such payload-less responses with a fresh, uncached
+  // request (see getEndpointMapAt), which keeps SSR stable.
   ssr: {
     enabled: true,
     enablePerformanceProfiler: false,
@@ -11,14 +16,7 @@ export const environment: Partial<BuildConfig> = {
     transferState: true,
     replaceRestUrl: true,
     excludePathPatterns: [
-      {
-        pattern: '^/communities/[a-f0-9-]{36}/browse(/.*)?$',
-        flag: 'i',
-      },
-      {
-        pattern: '^/collections/[a-f0-9-]{36}/browse(/.*)?$',
-        flag: 'i',
-      },
+      { pattern: '^/(communities|collections)/[a-fA-F0-9-]{36}/(browse|search)' },
       { pattern: '^/browse/' },
       { pattern: '^/search' },
       { pattern: '^/community-list$' },

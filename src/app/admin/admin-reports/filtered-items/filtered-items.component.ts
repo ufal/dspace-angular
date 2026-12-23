@@ -21,15 +21,21 @@ import {
 } from '@ngx-translate/core';
 import {
   BehaviorSubject,
+  catchError,
+  forkJoin,
   map,
   Observable,
+  of,
+  switchMap,
 } from 'rxjs';
 import { CollectionDataService } from 'src/app/core/data/collection-data.service';
 import { CommunityDataService } from 'src/app/core/data/community-data.service';
 import { AuthorizationDataService } from 'src/app/core/data/feature-authorization/authorization-data.service';
 import { MetadataFieldDataService } from 'src/app/core/data/metadata-field-data.service';
 import { MetadataSchemaDataService } from 'src/app/core/data/metadata-schema-data.service';
+import { PaginatedList } from 'src/app/core/data/paginated-list.model';
 import { ScriptDataService } from 'src/app/core/data/processes/script-data.service';
+import { RemoteData } from 'src/app/core/data/remote-data';
 import { RestRequestMethod } from 'src/app/core/data/rest-request-method';
 import { DspaceRestService } from 'src/app/core/dspace-rest/dspace-rest.service';
 import { RawRestResponse } from 'src/app/core/dspace-rest/raw-rest-response.model';
@@ -37,11 +43,15 @@ import { MetadataField } from 'src/app/core/metadata/metadata-field.model';
 import { MetadataSchema } from 'src/app/core/metadata/metadata-schema.model';
 import { Collection } from 'src/app/core/shared/collection.model';
 import { Community } from 'src/app/core/shared/community.model';
-import { getFirstSucceededRemoteListPayload } from 'src/app/core/shared/operators';
+import {
+  getFirstCompletedRemoteData,
+  getFirstSucceededRemoteListPayload,
+} from 'src/app/core/shared/operators';
 import { isEmpty } from 'src/app/shared/empty.util';
 import { ThemedLoadingComponent } from 'src/app/shared/loading/themed-loading.component';
 import { environment } from 'src/environments/environment';
 
+import { MAX_PAGE_SIZE } from '../../../core/data/find-list-options.model';
 import { BtnDisabledDirective } from '../../../shared/btn-disabled.directive';
 import { FiltersComponent } from '../filters-section/filters-section.component';
 import { FilteredItemsExportCsvComponent } from './filtered-items-export-csv/filtered-items-export-csv.component';
@@ -135,27 +145,24 @@ export class FilteredItemsComponent implements OnInit {
     const wholeRepo$ = this.translateService.stream('admin.reports.items.wholeRepo');
     this.collections.push(OptionVO.collectionLoc('', wholeRepo$));
 
-    this.communityService.findAll({ elementsPerPage: 10000, currentPage: 1 }).pipe(
+    // Wait for the collections of every community, so each one is listed under its own community.
+    this.communityService.findAll({ elementsPerPage: MAX_PAGE_SIZE, currentPage: 1 }).pipe(
       getFirstSucceededRemoteListPayload(),
+      switchMap((communitiesRest: Community[]) => forkJoin(communitiesRest.map(community =>
+        this.collectionService.findByParent(community.uuid, { elementsPerPage: MAX_PAGE_SIZE, currentPage: 1 }).pipe(
+          getFirstCompletedRemoteData(),
+          map((collectionsRD: RemoteData<PaginatedList<Collection>>) => collectionsRD.hasSucceeded ? collectionsRD.payload.page : []),
+          catchError(() => of([])),
+          map((collections: Collection[]) => [
+            OptionVO.collection(community.uuid, community.name, true),
+            ...collections.map(collection => OptionVO.collection(collection.uuid, '–' + collection.name)),
+          ]),
+        ),
+      ))),
     ).subscribe(
-      (communitiesRest: Community[]) => {
-        communitiesRest.forEach(community => {
-          const commVO = OptionVO.collection(community.uuid, community.name, true);
-          this.collections.push(commVO);
-
-          this.collectionService.findByParent(community.uuid, { elementsPerPage: 10000, currentPage: 1 }).pipe(
-            getFirstSucceededRemoteListPayload(),
-          ).subscribe(
-            (collectionsRest: Collection[]) => {
-              collectionsRest.filter(collection => collection.firstMetadataValue('dspace.entity.type') === 'Publication')
-                .forEach(collection => {
-                  const collVO = OptionVO.collection(collection.uuid, '–' + collection.name);
-                  this.collections.push(collVO);
-                });
-              this.loadingCollections$.next(false);
-            },
-          );
-        });
+      (groups: OptionVO[][]) => {
+        groups.forEach(group => this.collections.push(...group));
+        this.loadingCollections$.next(false);
       },
     );
   }
@@ -207,12 +214,12 @@ export class FilteredItemsComponent implements OnInit {
     this.metadataFieldsWithAny = [];
     const anyField$ = this.translateService.stream('admin.reports.items.anyField');
     this.metadataFieldsWithAny.push(OptionVO.itemLoc('*', anyField$));
-    this.metadataSchemaService.findAll({ elementsPerPage: 10000, currentPage: 1 }).pipe(
+    this.metadataSchemaService.findAll({ elementsPerPage: MAX_PAGE_SIZE, currentPage: 1 }).pipe(
       getFirstSucceededRemoteListPayload(),
     ).subscribe(
       (schemasRest: MetadataSchema[]) => {
         schemasRest.forEach(schema => {
-          this.metadataFieldService.findBySchema(schema, { elementsPerPage: 10000, currentPage: 1 }).pipe(
+          this.metadataFieldService.findBySchema(schema, { elementsPerPage: MAX_PAGE_SIZE, currentPage: 1 }).pipe(
             getFirstSucceededRemoteListPayload(),
           ).subscribe(
             (fieldsRest: MetadataField[]) => {
@@ -350,8 +357,7 @@ export class FilteredItemsComponent implements OnInit {
     if (params.length > 0) {
       params = `?${params}`;
     }
-    const scheme = environment.rest.ssl ? 'https' : 'http';
-    const urlRestApp = `${scheme}://${environment.rest.host}:${environment.rest.port}${environment.rest.nameSpace}`;
+    const urlRestApp = environment.rest.baseUrl;
     return this.restService.request(RestRequestMethod.GET, `${urlRestApp}/api/contentreport/filtereditems${params}`);
   }
 

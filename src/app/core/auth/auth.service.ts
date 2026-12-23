@@ -2,6 +2,7 @@ import { HttpHeaders } from '@angular/common/http';
 import {
   Inject,
   Injectable,
+  NgZone,
 } from '@angular/core';
 import { Router } from '@angular/router';
 import {
@@ -119,6 +120,7 @@ export class AuthService {
     protected hardRedirectService: HardRedirectService,
     protected notificationService: NotificationsService,
     protected translateService: TranslateService,
+    protected zone: NgZone,
   ) {
     this.store.pipe(
       // when this service is constructed the store is not fully initialized yet
@@ -443,10 +445,14 @@ export class AuthService {
           if (hasValue(this.tokenRefreshTimer)) {
             clearTimeout(this.tokenRefreshTimer);
           }
-          this.tokenRefreshTimer = setTimeout(() => {
-            this.store.dispatch(new RefreshTokenAction(token));
-            currentlyRefreshingToken = true;
-          }, timeLeftBeforeRefresh);
+          // Wait outside the Angular zone: a pending zone timer keeps the app from becoming stable,
+          // and hydration finishes only once it is stable.
+          this.tokenRefreshTimer = this.zone.runOutsideAngular(() => setTimeout(() => {
+            this.zone.run(() => {
+              this.store.dispatch(new RefreshTokenAction(token));
+              currentlyRefreshingToken = true;
+            });
+          }, timeLeftBeforeRefresh));
         }
       }
     });
@@ -492,7 +498,12 @@ export class AuthService {
 
     // Set the cookie expire date
     const expires = new Date(expireDate);
-    const options: Cookies.CookieAttributes = { expires: expires };
+    // Use Secure on HTTPS; Lax allows external-auth redirects via top-level GET navigation.
+    const options: Cookies.CookieAttributes = {
+      expires: expires,
+      secure: this._window.nativeWindow.location?.protocol === 'https:',
+      sameSite: 'lax',
+    };
 
     // Save cookie with the token
     return this.storage.set(TOKENITEM, token, options);
@@ -527,7 +538,8 @@ export class AuthService {
     const redirectUrl = LOGIN_ROUTE + '?expired=true';
     if (this._window.nativeWindow.location) {
       // Hard redirect to login page, so that all state is definitely lost
-      this._window.nativeWindow.location.href = redirectUrl;
+      // Relative to <base href>, like the `reload/` URL in navigateToRedirectUrl.
+      this._window.nativeWindow.location.href = '.' + redirectUrl;
     } else {
       this.router.navigateByUrl(redirectUrl);
     }
@@ -602,12 +614,15 @@ export class AuthService {
   /**
    * Returns the external server redirect URL.
    * @param origin - The origin route.
-   * @param redirectRoute - The redirect route.
+   * @param redirectRoute - The redirect route, with or without `ui.nameSpace` (`router.url` does not have it).
    * @param location - The location.
    * @returns The external server redirect URL.
    */
   getExternalServerRedirectUrl(origin: string, redirectRoute: string, location: string): string {
-    const correctRedirectUrl = new URLCombiner(origin, redirectRoute).toString();
+    const nameSpace = environment.ui.nameSpace.replace(/\/$/, '');
+    const path = redirectRoute?.split(/[?#]/)[0] ?? '';
+    const hasNameSpace = path === nameSpace || path.startsWith(`${nameSpace}/`);
+    const correctRedirectUrl = new URLCombiner(origin, hasNameSpace ? '' : nameSpace, redirectRoute).toString();
 
     let externalServerUrl = location;
     const myRegexp = /\?redirectUrl=(.*)/g;

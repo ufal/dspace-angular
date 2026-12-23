@@ -6,10 +6,12 @@ import {
   ViewChild,
 } from '@angular/core';
 import {
+  DynamicFormArrayGroupModel,
   DynamicFormControlEvent,
   DynamicFormControlModel,
 } from '@ng-dynamic-forms/core';
 import { TranslateService } from '@ngx-translate/core';
+import lodashFilter from 'lodash/filter';
 import findIndex from 'lodash/findIndex';
 import isEqual from 'lodash/isEqual';
 import {
@@ -52,6 +54,8 @@ import {
   isNotEmpty,
   isUndefined,
 } from '../../../shared/empty.util';
+import { AUTHOR_METADATA_FIELD_NAME } from '../../../shared/form/builder/ds-dynamic-form-ui/models/clarin-name.model';
+import { SPONSOR_METADATA_NAME } from '../../../shared/form/builder/ds-dynamic-form-ui/models/ds-dynamic-complex.model';
 import { FormBuilderService } from '../../../shared/form/builder/form-builder.service';
 import { FormFieldPreviousValueObject } from '../../../shared/form/builder/models/form-field-previous-value-object';
 import { FormComponent } from '../../../shared/form/form.component';
@@ -111,6 +115,12 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
    * @type {Map}
    */
   protected fieldsOnTheirWayToBeRemoved: Map<string, number[]> = new Map();
+
+  /**
+   * The number of rows the server has after a row was removed or moved, by field
+   * @type {Map}
+   */
+  protected sentRows: Map<string, number> = new Map();
 
   /**
    * The form config
@@ -262,14 +272,19 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
    *
    * @param sectionData
    *    the section data retrieved from the server
+   * @param unsavedFields
+   *    the metadata fields the user has changed in the meantime
    */
-  hasMetadataEnrichment(sectionData: WorkspaceitemSectionFormObject): boolean {
+  hasMetadataEnrichment(sectionData: WorkspaceitemSectionFormObject, unsavedFields: string[] = []): boolean {
 
     const sectionDataToCheck = {};
     Object.keys(sectionData).forEach((key) => {
+      // The section data has all metadata of the item. Metadata that is not in this form must not rebuild it,
+      // because that drops the text the user is typing.
       // todo: removing Relationships works due to a bug -- dspace.entity.type is included in sectionData, which is what triggers the update;
-      //       if we use this.sectionMetadata.includes(key), this field is filtered out and removed Relationships won't disappear from the form.
-      if (this.inCurrentSubmissionScope(key)) {
+      //       if we use only this.sectionMetadata.includes(key), this field is filtered out and removed Relationships won't disappear from the form.
+      if (this.inCurrentSubmissionScope(key) && !unsavedFields.includes(key)
+        && (this.sectionMetadata?.includes(key) || this.hasRelationshipOrGroupField())) {
         sectionDataToCheck[key] = sectionData[key];
       }
     });
@@ -290,6 +305,46 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
         });
       });
     return isNotEmpty(diffResult);
+  }
+
+  /**
+   * Replace the values from the server with the ones in the form for the fields that are not saved yet
+   */
+  private keepUnsavedValues(sectionData: WorkspaceitemSectionFormObject, unsavedFields: string[]): WorkspaceitemSectionFormObject {
+    const values = { ...sectionData };
+    unsavedFields.forEach((field) => {
+      if (isNotEmpty(this.formData[field])) {
+        values[field] = this.formData[field];
+      } else {
+        delete values[field];
+      }
+    });
+    return values;
+  }
+
+  /**
+   * Whether the server removed a value that the form still shows, e.g. of a field that the new type does not have
+   *
+   * @param previousData
+   *    the section data before the update
+   * @param sectionData
+   *    the section data retrieved from the server
+   */
+  private hasRemovedMetadata(previousData: WorkspaceitemSectionFormObject, sectionData: WorkspaceitemSectionFormObject): boolean {
+    const count = (values: any[], value: any) => lodashFilter(values, { value }).length;
+    return (this.sectionMetadata ?? []).some((key) => (previousData?.[key] ?? []).some(({ value }) => {
+      const kept = count(sectionData[key], value);
+      return kept < count(previousData[key], value) && kept < count(this.formData[key], value);
+    }));
+  }
+
+  /**
+   * Whether the form has a field for relationships with other items, or a group of fields.
+   * They show metadata that is not in {@link sectionMetadata}.
+   */
+  private hasRelationshipOrGroupField(): boolean {
+    return this.formConfig?.rows.some((row: FormRowModel) =>
+      row.fields?.some((field) => isNotEmpty(field.selectableRelationship) || isNotEmpty(field.rows)));
   }
 
   /**
@@ -325,14 +380,17 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
    *
    * @param sectionData
    *    the section data retrieved from the server
+   * @param unsavedFields
+   *    the metadata fields the user has changed in the meantime
    */
-  initForm(sectionData: WorkspaceitemSectionFormObject, errorsToShow: SubmissionSectionError[], serverValidationErrors: SubmissionSectionError[]): void {
+  initForm(sectionData: WorkspaceitemSectionFormObject, errorsToShow: SubmissionSectionError[], serverValidationErrors: SubmissionSectionError[],
+    unsavedFields: string[] = []): void {
     try {
       this.formModel = this.formBuilderService.modelFromConfiguration(
         this.submissionId,
         this.formConfig,
         this.collectionId,
-        sectionData,
+        this.keepUnsavedValues(sectionData, unsavedFields),
         this.submissionService.getSubmissionScope(),
         this.isSectionReadonly,
       );
@@ -363,12 +421,18 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
     const errors = sectionState.errorsToShow;
 
     if (isNotEmpty(sectionData) && !isEqual(sectionData, this.sectionData.data)) {
+      const previousData = this.sectionData.data as WorkspaceitemSectionFormObject;
       this.sectionData.data = sectionData;
-      if (this.hasMetadataEnrichment(sectionData)) {
+      let unsavedFields: string[];
+      this.submissionService.getUnsavedFields(this.sectionData.id).pipe(take(1)).subscribe((fields) => unsavedFields = fields);
+      if (this.hasMetadataEnrichment(sectionData, unsavedFields) || this.hasRemovedMetadata(previousData, sectionData)) {
         this.isUpdating = true;
+        this.sentRows.clear();
         this.formModel = null;
         this.cdr.detectChanges();
-        this.initForm(sectionData, errors, sectionState.serverValidationErrors);
+        this.initForm(sectionData, errors, sectionState.serverValidationErrors, unsavedFields);
+        // The new form does not show any errors yet
+        this.sectionData.errorsToShow = [];
         this.checksForErrors(errors);
         this.isUpdating = false;
         this.cdr.detectChanges();
@@ -435,16 +499,38 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
    *    the [[DynamicFormControlEvent]] emitted
    */
   onChange(event: DynamicFormControlEvent): void {
+    const fieldId = this.formBuilderService.getId(event.model);
+    const fieldIndex = this.formOperationsService.getArrayIndexFromEvent(event);
+    // A field with a row as the context always sends the whole list
+    if (!(event.context instanceof DynamicFormArrayGroupModel) && fieldIndex >= this.sentRows.get(fieldId)) {
+      // The server does not have this row, so its value must be added, not replaced
+      this.previousValue.delete();
+      this.sentRows.set(fieldId, fieldIndex + 1);
+    }
+
     this.formOperationsService.dispatchOperationsFromEvent(
       this.pathCombiner,
       event,
       this.previousValue,
-      this.hasStoredValue(this.formBuilderService.getId(event.model), this.formOperationsService.getArrayIndexFromEvent(event)));
+      this.hasStoredValue(fieldId, fieldIndex));
     const metadata = this.formOperationsService.getFieldPathSegmentedFromChangeEvent(event);
     const value = this.formOperationsService.getFieldValueFromChangeEvent(event);
 
     if ((environment.submission.autosave.metadata.indexOf(metadata) !== -1 && isNotEmpty(value)) || this.hasRelatedCustomError(metadata)) {
       this.submissionService.dispatchSave(this.submissionId);
+    }
+
+    // Save immediately when a type-bind field (values like `dc_type`, `edm_type`) or a sponsor/author value changes.
+    const isTypeBindField = this.formBuilderService.getTypeFieldValues()
+      .some((typeValue) => typeValue === metadata.replace(/\./g, '_'));
+    const isSponsorOrAuthor = [SPONSOR_METADATA_NAME, AUTHOR_METADATA_FIELD_NAME].includes(metadata);
+    if (isSponsorOrAuthor) {
+      // The input keeps the focus after a suggestion is picked, so no focus event remembers the value for the next
+      // change. Without it, that change would be added instead of replaced, and the other authors would be lost.
+      this.onFocus(event);
+    }
+    if (isTypeBindField || isSponsorOrAuthor) {
+      this.submissionService.dispatchSaveSection(this.submissionId, this.sectionData.id);
     }
   }
 
@@ -504,6 +590,18 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
       this.previousValue,
       this.hasStoredValue(fieldId, fieldIndex));
 
+    this.countSentRows(event.model, event.context?.context);
+  }
+
+  /**
+   * Remember how many rows the server has after a remove or a move sent the whole list.
+   * Empty sponsors are sent and empty authors are not, so the position of the last sent row counts.
+   */
+  private countSentRows(model: DynamicFormControlModel, list: DynamicFormControlModel): void {
+    const fieldId = this.formBuilderService.getId(model);
+    const sent: any = this.formBuilderService.getValueFromModel([list]);
+    const lastRow = isEmpty(sent) ? -1 : sent[fieldId]?.at(-1)?.place;
+    this.sentRows.set(fieldId, lastRow + 1);
   }
 
   /**
@@ -547,5 +645,8 @@ export class SubmissionSectionFormComponent extends SectionModelComponent {
       event,
       this.previousValue,
       null);
+    if (event.type === 'move') {
+      this.countSentRows(event.$event.model, event.$event.arrayModel);
+    }
   }
 }

@@ -15,6 +15,7 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import {
+  DynamicFormArrayGroupModel,
   DynamicFormControlEvent,
   DynamicFormControlEventType,
 } from '@ng-dynamic-forms/core';
@@ -23,7 +24,10 @@ import {
   TranslateService,
 } from '@ngx-translate/core';
 import { cold } from 'jasmine-marbles';
-import { of } from 'rxjs';
+import {
+  BehaviorSubject,
+  of,
+} from 'rxjs';
 
 import { ObjectCacheService } from '../../../core/cache/object-cache.service';
 import { FormRowModel } from '../../../core/config/models/config-submission-form.model';
@@ -33,6 +37,7 @@ import { JsonPatchOperationPathCombiner } from '../../../core/json-patch/builder
 import { WorkflowItem } from '../../../core/submission/models/workflowitem.model';
 import { WorkspaceItem } from '../../../core/submission/models/workspaceitem.model';
 import { SubmissionObjectDataService } from '../../../core/submission/submission-object-data.service';
+import { AUTHOR_METADATA_FIELD_NAME } from '../../../shared/form/builder/ds-dynamic-form-ui/models/clarin-name.model';
 import { DsDynamicInputModel } from '../../../shared/form/builder/ds-dynamic-form-ui/models/ds-dynamic-input.model';
 import { DynamicRowGroupModel } from '../../../shared/form/builder/ds-dynamic-form-ui/models/ds-dynamic-row-group-model';
 import { FormBuilderService } from '../../../shared/form/builder/form-builder.service';
@@ -296,6 +301,24 @@ describe('SubmissionSectionFormComponent test suite', () => {
 
     });
 
+    it('should show unsaved values in the form, but keep the saved ones in the section data', () => {
+      const contributor = [new FormFieldMetadataValueObject('Smith')];
+      const newTitle = [new FormFieldMetadataValueObject('new')];
+      const saved = {
+        'dc.title': [new FormFieldMetadataValueObject('old')],
+        'dc.description': [new FormFieldMetadataValueObject('deleted')],
+        'dc.contributor': contributor,
+      };
+      compAsAny.formData = { 'dc.title': newTitle };
+      formBuilderService.modelFromConfiguration.and.returnValue(testFormModel);
+      sectionsServiceStub.updateSectionData.calls.reset();
+
+      comp.initForm(saved, [], [], ['dc.title', 'dc.description']);
+
+      expect(formBuilderService.modelFromConfiguration.calls.mostRecent().args[3]).toEqual({ 'dc.title': newTitle, 'dc.contributor': contributor });
+      expect(sectionsServiceStub.updateSectionData.calls.mostRecent().args[2]).toBe(saved);
+    });
+
     it('should set a section Error when init form model fails', () => {
       formBuilderService.modelFromConfiguration.and.throwError('test');
       translateService.instant.and.returnValue('test');
@@ -317,6 +340,7 @@ describe('SubmissionSectionFormComponent test suite', () => {
         'dc.title': [new FormFieldMetadataValueObject('test')],
       };
       compAsAny.formData = {};
+      compAsAny.sectionMetadata = ['dc.title'];
       compAsAny.sectionData.data = {
         'dc.title': [new FormFieldMetadataValueObject('test')],
       };
@@ -331,6 +355,7 @@ describe('SubmissionSectionFormComponent test suite', () => {
         'dc.title': [new FormFieldMetadataValueObject('test')],
       };
       compAsAny.formData = newSectionData;
+      compAsAny.sectionMetadata = ['dc.title'];
       compAsAny.sectionData.data = {
         'dc.title': [new FormFieldMetadataValueObject('test')],
       };
@@ -347,6 +372,113 @@ describe('SubmissionSectionFormComponent test suite', () => {
       compAsAny.formData = newSectionData;
       compAsAny.sectionMetadata = [];
       expect(comp.hasMetadataEnrichment(newSectionData)).toBeFalsy();
+    });
+
+    it('should not rebuild the form because of metadata the form does not have', () => {
+      spyOn(comp, 'initForm');
+      const title = [new FormFieldMetadataValueObject('test')];
+      comp.sectionData.data = { 'dc.title': title };
+      comp.sectionData.errorsToShow = [];
+      compAsAny.formConfig = testFormConfiguration;
+      compAsAny.formData = { 'dc.title': title };
+      compAsAny.sectionMetadata = ['dc.title', 'dc.contributor'];
+
+      comp.updateForm({
+        data: { 'dc.title': title, 'local.files.count': [new FormFieldMetadataValueObject('1')] }, errorsToShow: [],
+      } as any);
+
+      expect(comp.initForm).not.toHaveBeenCalled();
+    });
+
+    it('should rebuild a form with a relationship field because of metadata the form does not have', () => {
+      compAsAny.formConfig = { rows: [{ fields: [{ selectableRelationship: { relationshipType: 'isAuthorOfPublication' } }] }] };
+      compAsAny.formData = {};
+      compAsAny.sectionMetadata = [];
+
+      expect(comp.hasMetadataEnrichment({ 'dspace.entity.type': [new FormFieldMetadataValueObject('Publication')] })).toBeTrue();
+    });
+
+    it('should rebuild a form with a group of fields because of metadata the form does not have', () => {
+      compAsAny.formConfig = { rows: [{ fields: [{ rows: [{ fields: [] }] }] }] };
+      compAsAny.formData = {};
+      compAsAny.sectionMetadata = ['dc.contributor.author'];
+
+      expect(comp.hasMetadataEnrichment({ 'dc.contributor.affiliation': [new FormFieldMetadataValueObject('UFAL')] })).toBeTrue();
+    });
+
+    it('should rebuild the form when the server removed one of two values with the same text', () => {
+      spyOn(comp, 'initForm');
+      const smith = new FormFieldMetadataValueObject('Smith');
+      comp.sectionData.data = { 'dc.contributor': [smith, smith] };
+      comp.sectionData.errorsToShow = [];
+      compAsAny.formConfig = testFormConfiguration;
+      compAsAny.formData = { 'dc.contributor': [smith, smith] };
+      compAsAny.sectionMetadata = ['dc.contributor'];
+
+      comp.updateForm({ data: { 'dc.contributor': [smith] }, errorsToShow: [] } as any);
+
+      expect(comp.initForm).toHaveBeenCalled();
+    });
+
+    it('should rebuild the form when the server removed a value that the form still shows', () => {
+      spyOn(comp, 'initForm');
+      const title = [new FormFieldMetadataValueObject('test')];
+      const contributor = [new FormFieldMetadataValueObject('Smith')];
+      comp.sectionData.data = { 'dc.title': title, 'dc.contributor': contributor };
+      comp.sectionData.errorsToShow = [];
+      compAsAny.formConfig = testFormConfiguration;
+      compAsAny.formData = { 'dc.title': title, 'dc.contributor': contributor };
+      compAsAny.sectionMetadata = ['dc.title', 'dc.contributor'];
+
+      comp.updateForm({ data: { 'dc.title': title }, errorsToShow: [] } as any);
+
+      expect(comp.initForm).toHaveBeenCalled();
+    });
+
+    it('should not rebuild the form because of a value that was not saved yet', () => {
+      spyOn(comp, 'initForm');
+      const title = [new FormFieldMetadataValueObject('test')];
+      comp.sectionData.data = {};
+      comp.sectionData.errorsToShow = [];
+      compAsAny.formConfig = testFormConfiguration;
+      compAsAny.formData = { 'dc.title': title, 'dc.contributor': [new FormFieldMetadataValueObject('Smith')] };
+      compAsAny.sectionMetadata = ['dc.title', 'dc.contributor'];
+
+      comp.updateForm({ data: { 'dc.title': title }, errorsToShow: [] } as any);
+
+      expect(comp.initForm).not.toHaveBeenCalled();
+    });
+
+    describe('when the user has changed the title while the form was being saved', () => {
+      const oldTitle = [new FormFieldMetadataValueObject('old')];
+      const newTitle = [new FormFieldMetadataValueObject('new')];
+      const contributor = [new FormFieldMetadataValueObject('Smith')];
+
+      beforeEach(() => {
+        spyOn(comp, 'initForm');
+        comp.sectionData.data = {};
+        comp.sectionData.errorsToShow = [];
+        compAsAny.formConfig = testFormConfiguration;
+        compAsAny.sectionMetadata = ['dc.title', 'dc.contributor'];
+        submissionServiceStub.getUnsavedFields.and.returnValue(of(['dc.title']));
+      });
+
+      it('should not rebuild the form because the server has the old title', () => {
+        compAsAny.formData = { 'dc.title': newTitle, 'dc.contributor': contributor };
+
+        comp.updateForm({ data: { 'dc.title': oldTitle, 'dc.contributor': contributor }, errorsToShow: [] } as any);
+
+        expect(comp.initForm).not.toHaveBeenCalled();
+      });
+
+      it('should keep the new title when the form is rebuilt because of another field', () => {
+        const data = { 'dc.title': oldTitle, 'dc.contributor': contributor };
+        compAsAny.formData = { 'dc.title': newTitle };
+
+        comp.updateForm({ data, errorsToShow: [] } as any);
+
+        expect(comp.initForm).toHaveBeenCalledWith(data, [], undefined, ['dc.title']);
+      });
     });
 
     describe('inCurrentSubmissionScope', () => {
@@ -471,6 +603,24 @@ describe('SubmissionSectionFormComponent test suite', () => {
       expect(comp.checksForErrors).toHaveBeenCalled();
       expect(comp.sectionData.data).toEqual(sectionData);
 
+    });
+
+    it('should show the same errors again in a rebuilt form', () => {
+      spyOn(comp, 'initForm');
+      const isFormInitialized$ = new BehaviorSubject(true);
+      formService.isFormInitialized.and.returnValue(isFormInitialized$);
+      comp.formId = 'test';
+      comp.sectionData.data = {};
+      comp.sectionData.errorsToShow = parsedSectionErrors;
+      sectionsServiceStub.checkSectionErrors.calls.reset();
+      compAsAny.formData = {};
+      compAsAny.sectionMetadata = ['dc.title'];
+
+      comp.updateForm({ data: { 'dc.title': [new FormFieldMetadataValueObject('test')] }, errorsToShow: parsedSectionErrors } as any);
+      isFormInitialized$.next(true);
+
+      expect(comp.initForm).toHaveBeenCalled();
+      expect(sectionsServiceStub.checkSectionErrors).toHaveBeenCalledWith(submissionId, sectionObject.id, 'test', parsedSectionErrors, []);
     });
 
     it('should update form error properly', () => {
@@ -608,6 +758,36 @@ describe('SubmissionSectionFormComponent test suite', () => {
 
     });
 
+    it('should call dispatchSaveSection on form change when a type-bind field (e.g. dc.type) changes', () => {
+      spyOn(comp, 'hasStoredValue').and.returnValue(false);
+      formOperationsService.getFieldPathSegmentedFromChangeEvent.and.returnValue('dc.type');
+      formOperationsService.getFieldValueFromChangeEvent.and.returnValue({ value: 'Corpus' });
+
+      comp.onChange(dynamicFormControlEvent);
+
+      expect(submissionServiceStub.dispatchSaveSection).toHaveBeenCalledWith(submissionId, sectionObject.id);
+    });
+
+    it('should call dispatchSaveSection on form change when a sponsor value changes', () => {
+      spyOn(comp, 'hasStoredValue').and.returnValue(false);
+      formOperationsService.getFieldPathSegmentedFromChangeEvent.and.returnValue('local.sponsor');
+      formOperationsService.getFieldValueFromChangeEvent.and.returnValue({ value: 'EU' });
+
+      comp.onChange(dynamicFormControlEvent);
+
+      expect(submissionServiceStub.dispatchSaveSection).toHaveBeenCalledWith(submissionId, sectionObject.id);
+    });
+
+    it('should not call dispatchSaveSection on form change for a regular field', () => {
+      spyOn(comp, 'hasStoredValue').and.returnValue(false);
+      formOperationsService.getFieldPathSegmentedFromChangeEvent.and.returnValue('dc.description');
+      formOperationsService.getFieldValueFromChangeEvent.and.returnValue('some text');
+
+      comp.onChange(dynamicFormControlEvent);
+
+      expect(submissionServiceStub.dispatchSaveSection).not.toHaveBeenCalled();
+    });
+
     it('should set previousValue on form focus event', () => {
       formBuilderService.hasMappedGroupValue.and.returnValue(false);
       formOperationsService.getFieldValueFromChangeEvent.and.returnValue('test');
@@ -632,6 +812,21 @@ describe('SubmissionSectionFormComponent test suite', () => {
       expect(compAsAny.previousValue.value).toEqual(new FormFieldMetadataValueObject('form value test'));
     });
 
+    it('should know the stored author when it is changed again without a new focus', () => {
+      const author = new FormFieldMetadataValueObject('Smith, John');
+      comp.sectionData.data = {};
+      formBuilderService.getPath.and.returnValue(['author', '0']);
+      formOperationsService.getFieldPathSegmentedFromChangeEvent.and.returnValue(AUTHOR_METADATA_FIELD_NAME);
+      formOperationsService.getFieldValueFromChangeEvent.and.returnValue(author);
+      // the operations service forgets the previous value after every change
+      formOperationsService.dispatchOperationsFromEvent.and.callFake((path, event, previousValue) => previousValue.delete());
+
+      comp.onChange(dynamicFormControlEvent);
+
+      expect(compAsAny.previousValue.path).toEqual(['author', '0']);
+      expect(compAsAny.previousValue.value).toEqual(author);
+    });
+
     it('should call dispatchOperationsFromEvent on form remove event', () => {
       spyOn(comp, 'hasStoredValue').and.returnValue(false);
 
@@ -639,6 +834,78 @@ describe('SubmissionSectionFormComponent test suite', () => {
 
       expect(formOperationsService.dispatchOperationsFromEvent).toHaveBeenCalled();
 
+    });
+
+    describe('when a row is changed after a remove', () => {
+      let sentPath: string | string[];
+
+      // the mocked list that is sent to the server; `places` are the positions of its rows in the form
+      const sendRows = (...places: number[]) => formBuilderService.getValueFromModel.and.returnValue(
+        places.length ? { [AUTHOR_METADATA_FIELD_NAME]: places.map((place) => ({ place })) } : {});
+
+      const changeSecondRow = (context = null) => {
+        compAsAny.previousValue.path = ['author', '1'];
+        comp.onChange({ ...dynamicFormControlEvent, context });
+      };
+
+      beforeEach(() => {
+        formBuilderService.getId.and.returnValue(AUTHOR_METADATA_FIELD_NAME);
+        formOperationsService.getArrayIndexFromEvent.and.returnValue(1);
+        formOperationsService.getFieldPathSegmentedFromChangeEvent.and.returnValue(AUTHOR_METADATA_FIELD_NAME);
+        formOperationsService.getFieldValueFromChangeEvent.and.returnValue(new FormFieldMetadataValueObject('Smith, John'));
+        formOperationsService.dispatchOperationsFromEvent.and.callFake((path, event, previousValue) => sentPath = previousValue.path);
+      });
+
+      it('should forget the previous value of a row the server does not have', () => {
+        sendRows(0);
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow();
+        expect(sentPath).toBeNull();
+      });
+
+      it('should forget the previous value when only empty rows are left', () => {
+        sendRows();
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow();
+        expect(sentPath).toBeNull();
+      });
+
+      it('should forget the previous value of a new row also after the rows are reordered', () => {
+        sendRows(0);
+        comp.onRemove(dynamicFormControlEvent);
+        comp.onCustomEvent({ ...dynamicFormControlEvent, type: 'move', $event: { model: null, arrayModel: null } });
+        changeSecondRow();
+        expect(sentPath).toBeNull();
+      });
+
+      it('should keep the previous value of a row that was sent with the remove', () => {
+        sendRows(0, 1);
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow();
+        expect(sentPath).toEqual(['author', '1']);
+      });
+
+      it('should keep the previous value of a sent row below an empty one', () => {
+        sendRows(1);
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow();
+        expect(sentPath).toEqual(['author', '1']);
+      });
+
+      it('should keep the previous value when the new row is changed again', () => {
+        sendRows(0);
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow();
+        changeSecondRow();
+        expect(sentPath).toEqual(['author', '1']);
+      });
+
+      it('should keep the previous value of a field that always sends the whole list', () => {
+        sendRows(0);
+        comp.onRemove(dynamicFormControlEvent);
+        changeSecondRow(Object.create(DynamicFormArrayGroupModel.prototype));
+        expect(sentPath).toEqual(['author', '1']);
+      });
     });
 
     it('should check if has stored value in the section state', () => {

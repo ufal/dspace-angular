@@ -1,7 +1,10 @@
 import { CommonModule } from '@angular/common';
+import { NgZone } from '@angular/core';
 import {
+  fakeAsync,
   inject,
   TestBed,
+  tick,
   waitForAsync,
 } from '@angular/core/testing';
 import {
@@ -19,6 +22,7 @@ import {
   of,
 } from 'rxjs';
 
+import { environment } from '../../../environments/environment';
 import { REQUEST } from '../../../express.tokens';
 import { AppState } from '../../app.reducer';
 import { getMockTranslateService } from '../../shared/mocks/translate.service.mock';
@@ -48,6 +52,7 @@ import {
   NativeWindowService,
 } from '../services/window.service';
 import {
+  RefreshTokenAction,
   SetUserAsIdleAction,
   UnsetUserAsIdleAction,
 } from './auth.actions';
@@ -62,7 +67,10 @@ import {
 import { AuthRequestService } from './auth-request.service';
 import { AuthMethod } from './models/auth.method';
 import { AuthStatus } from './models/auth-status.model';
-import { AuthTokenInfo } from './models/auth-token-info.model';
+import {
+  AuthTokenInfo,
+  TOKENITEM,
+} from './models/auth-token-info.model';
 
 describe('AuthService test', () => {
 
@@ -288,7 +296,7 @@ describe('AuthService test', () => {
           (state as any).core = Object.create({});
           (state as any).core.auth = authenticatedState;
         });
-      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService);
+      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService, TestBed.inject(NgZone));
     }));
 
     it('should return true when user is logged in', () => {
@@ -329,6 +337,26 @@ describe('AuthService test', () => {
       authService.isUserIdle().subscribe((status: boolean) => {
         expect(status).toBe(false);
       });
+    });
+
+    describe('trackTokenExpiration', () => {
+      it('should wait for the token refresh outside the Angular zone and dispatch it inside', fakeAsync(() => {
+        const zone = TestBed.inject(NgZone);
+        const store = TestBed.inject(Store);
+        const dispatchedInZone: boolean[] = [];
+        // Typed as any: the dispatch overloads do not fit callFake.
+        const dispatchSpy = spyOn(store as any, 'dispatch').and.callFake(() => {
+          dispatchedInZone.push(NgZone.isInAngularZone());
+        });
+
+        zone.run(() => authService.trackTokenExpiration());
+
+        // A pending timer in the Angular zone would keep the app from becoming stable.
+        expect(zone.hasPendingMacrotasks).toBeFalse();
+        tick(token.expires - Date.now());
+        expect(dispatchSpy).toHaveBeenCalledWith(new RefreshTokenAction(token));
+        expect(dispatchedInZone).toEqual([true]);
+      }));
     });
 
   });
@@ -373,7 +401,7 @@ describe('AuthService test', () => {
           (state as any).core = Object.create({});
           (state as any).core.auth = authenticatedState;
         });
-      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService);
+      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService, TestBed.inject(NgZone));
       storage = (authService as any).storage;
       routeServiceMock = TestBed.inject(RouteService);
       routerStub = TestBed.inject(Router);
@@ -395,6 +423,37 @@ describe('AuthService test', () => {
     it('should save token into storage', () => {
       authService.storeToken(token);
       expect(storage.set).toHaveBeenCalled();
+    });
+
+    describe('storeToken cookie attributes', () => {
+      // NativeWindowRef.nativeWindow is the browser window, or false during SSR.
+      function servedOver(nativeWindow: any) {
+        (authService as any)._window = { nativeWindow };
+      }
+
+      it('should write a Secure, SameSite=Lax cookie when served over https', () => {
+        servedOver({ location: { protocol: 'https:' } });
+        authService.storeToken(token);
+        expect(storage.set).toHaveBeenCalledWith(TOKENITEM, token, jasmine.objectContaining({
+          secure: true,
+          sameSite: 'lax',
+        }));
+      });
+
+      it('should write a SameSite=Lax cookie without Secure when served over http', () => {
+        servedOver({ location: { protocol: 'http:' } });
+        authService.storeToken(token);
+        expect(storage.set).toHaveBeenCalledWith(TOKENITEM, token, jasmine.objectContaining({
+          secure: false,
+          sameSite: 'lax',
+        }));
+      });
+
+      it('should not fail without a browser window (SSR)', () => {
+        servedOver(false);
+        expect(() => authService.storeToken(token)).not.toThrow();
+        expect(storage.set).toHaveBeenCalledWith(TOKENITEM, token, jasmine.objectContaining({ secure: false }));
+      });
     });
 
     it('should remove token from storage', () => {
@@ -424,6 +483,16 @@ describe('AuthService test', () => {
       authService.navigateToRedirectUrl(undefined);
       // Reload without a redirect URL
       expect(hardRedirectService.redirect).toHaveBeenCalledWith(jasmine.stringMatching(new RegExp('reload/[0-9]*(?!\\?)$')));
+    });
+
+    it('should send an expired session to the login page under the base href', () => {
+      const browserLocation = { href: '' };
+      (authService as any)._window = { nativeWindow: { location: browserLocation } };
+
+      authService.redirectToLoginWhenTokenExpired();
+
+      // The browser resolves the new href against <base href>, e.g. /repository/
+      expect(new URL(browserLocation.href, 'http://localhost:4000/repository/').href).toBe('http://localhost:4000/repository/login?expired=true');
     });
 
     describe('impersonate', () => {
@@ -541,6 +610,46 @@ describe('AuthService test', () => {
       });
     });
 
+    describe('getExternalServerRedirectUrl', () => {
+      const origin = 'https://ui.example.org:8443';
+      const rest = 'https://rest.example.org';
+      const target = `${rest}/Shibboleth.sso/Login?target=${rest}/server/api/authn/shibboleth`;
+      const location = `${target}?redirectUrl=${origin}/some/page`;
+      const nameSpace = environment.ui.nameSpace;
+
+      afterEach(() => {
+        environment.ui.nameSpace = nameSpace;
+      });
+
+      [
+        { ui: '/repository', route: '/', expected: '/repository' },
+        { ui: '/repository', route: undefined, expected: '/repository' },
+        { ui: '/repository', route: '/mydspace?configuration=workflow', expected: '/repository/mydspace?configuration=workflow' },
+        { ui: '/repository', route: '/repositorynews', expected: '/repository/repositorynews' },
+        { ui: '/repository', route: '/repository/search?query=a', expected: '/repository/search?query=a' },
+        { ui: '/repository', route: '/repository?query=a', expected: '/repository?query=a' },
+        { ui: '/repository/', route: '/profile', expected: '/repository/profile' },
+        { ui: '/repository/', route: '/repository/profile', expected: '/repository/profile' },
+        { ui: '/', route: '/', expected: '' },
+        { ui: '/', route: undefined, expected: '' },
+        { ui: '/', route: '/mydspace?configuration=workflow', expected: '/mydspace?configuration=workflow' },
+      ].forEach(({ ui, route, expected }) => {
+        it(`should return to '${expected}' for the route '${route}' when ui.nameSpace is '${ui}'`, () => {
+          environment.ui.nameSpace = ui;
+
+          expect(authService.getExternalServerRedirectUrl(origin, route, location)).toBe(`${target}?redirectUrl=${origin}${expected}`);
+        });
+      });
+
+      it('should add ui.nameSpace to the return URL of a CLARIN OIDC login', () => {
+        const start = `${rest}/server/api/authn/oidc/start/clarin-oidc`;
+        environment.ui.nameSpace = '/repository';
+
+        expect(authService.getExternalServerRedirectUrl(origin, '/profile', `${start}?redirectUrl=${origin}/some/page`))
+          .toBe(`${start}?redirectUrl=${origin}/repository/profile`);
+      });
+    });
+
     describe('refreshAfterLogout', () => {
       it('should call navigateToRedirectUrl with no url', () => {
         spyOn(authService as any, 'navigateToRedirectUrl').and.stub();
@@ -593,7 +702,7 @@ describe('AuthService test', () => {
           (state as any).core = Object.create({});
           (state as any).core.auth = unAuthenticatedState;
         });
-      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService);
+      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService, TestBed.inject(NgZone));
     }));
 
     it('should return null for the shortlived token', () => {
@@ -633,7 +742,7 @@ describe('AuthService test', () => {
           (state as any).core = Object.create({});
           (state as any).core.auth = idleState;
         });
-      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService);
+      authService = new AuthService(window, authReqService, mockEpersonDataService, router, routeService, cookieService, store, hardRedirectService, notificationsService, translateService, TestBed.inject(NgZone));
     }));
 
     it('isUserIdle should return true when user is not idle', () => {

@@ -15,7 +15,6 @@ import {
   provideAppInitializer,
   TransferState,
 } from '@angular/core';
-import { provideClientHydration } from '@angular/platform-browser';
 import { provideAnimations } from '@angular/platform-browser/animations';
 import { EffectsModule } from '@ngrx/effects';
 import {
@@ -35,11 +34,18 @@ import {
 import {
   MATOMO_SCRIPT_FACTORY,
   provideMatomo,
+  withPageUrlProvider,
   withRouteData,
   withRouter,
+  withRouterInterceptors,
 } from 'ngx-matomo-client';
 import { customMatomoScriptFactory } from 'src/app/statistics/matomo.factory';
-import { MatomoService } from 'src/app/statistics/matomo.service';
+import {
+  matomoConsentInterceptor,
+  matomoItemDimensionInterceptor,
+  matomoPageUrlProvider,
+  MatomoService,
+} from 'src/app/statistics/matomo.service';
 
 import { commonAppConfig } from '../../app/app.config';
 import { storeModuleConfig } from '../../app/app.reducer';
@@ -87,7 +93,6 @@ export const browserAppConfig: ApplicationConfig = mergeApplicationConfig({
   providers: [
     provideHttpClient(withInterceptorsFromDi()),
     provideAnimations(),
-    provideClientHydration(),
     importProvidersFrom(
       // forRoot ensures the providers are only created once
       Angulartics2RouterlessModule.forRoot(),
@@ -170,7 +175,9 @@ export const browserAppConfig: ApplicationConfig = mergeApplicationConfig({
         mode: 'deferred',
       },
       withRouter(),
+      withPageUrlProvider(matomoPageUrlProvider),
       withRouteData(),
+      withRouterInterceptors([matomoItemDimensionInterceptor, matomoConsentInterceptor]),
     ),
     {
       provide: MATOMO_SCRIPT_FACTORY,

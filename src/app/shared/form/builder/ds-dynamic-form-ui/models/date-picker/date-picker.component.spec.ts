@@ -206,6 +206,41 @@ describe('DsDatePickerComponent test suite', () => {
       });
     });
 
+    describe('when the date is empty and the keyboard is used', () => {
+      // the browser moves the focus only when the event is not prevented
+      const press = (input: string, key: string): Event => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        document.getElementById(`${dateComp.model.id}_${input}`).dispatchEvent(event);
+        return event;
+      };
+
+      beforeEach(() => {
+        dateFixture = TestBed.createComponent(DsDatePickerComponent);
+        dateComp = dateFixture.componentInstance;
+        dateComp.group = DATE_TEST_GROUP;
+        dateComp.model = new DynamicDsDatePickerModel(DATE_TEST_MODEL_CONFIG);
+        dateFixture.detectChanges();
+        document.getElementById(`${dateComp.model.id}_year`).focus();
+      });
+
+      it('should let the tab key leave the date', () => {
+        const blur = spyOn(dateComp, 'onBlur');
+
+        expect(press('year', 'tab').defaultPrevented).toBeFalse();
+        expect(blur).not.toHaveBeenCalled();
+        expect(document.activeElement.id).toBe(`${dateComp.model.id}_year`);
+      });
+
+      it('should let the shift and tab keys leave the date', () => {
+        expect(press('year', 'shift.tab').defaultPrevented).toBeFalse();
+        expect(document.activeElement.id).toBe(`${dateComp.model.id}_year`);
+      });
+
+      it('should not stop the focus on the elements around the inputs', () => {
+        expect(dateFixture.nativeElement.querySelector('ds-number-picker[tabindex]')).toBeNull();
+      });
+    });
+
     describe('when init model value is not empty', () => {
       beforeEach(() => {
 
@@ -369,6 +404,39 @@ describe('DsDatePickerComponent test suite', () => {
     });
   });
 
+});
+
+describe('DsDatePickerComponent in another language', () => {
+  it('should show translated names of the year, month and day', () => {
+    TestBed.configureTestingModule({
+      imports: [
+        DsDatePickerComponent,
+        TranslateModule.forRoot(),
+      ],
+      providers: [
+        { provide: DynamicFormLayoutService, useValue: mockDynamicFormLayoutService },
+        { provide: DynamicFormValidationService, useValue: mockDynamicFormValidationService },
+      ],
+    });
+    const translate = TestBed.inject(TranslateService);
+    translate.setTranslation('cs', {
+      'form.date-picker.placeholder.year': 'Rok',
+      'form.date-picker.placeholder.month': 'Měsíc',
+      'form.date-picker.placeholder.day': 'Den',
+      'form.number-picker.increment': 'Zvýšit {{field}}',
+    });
+    translate.use('cs');
+
+    const fixture = TestBed.createComponent(DsDatePickerComponent);
+    fixture.componentInstance.group = DATE_TEST_GROUP;
+    fixture.componentInstance.model = new DynamicDsDatePickerModel(DATE_TEST_MODEL_CONFIG);
+    fixture.detectChanges();
+    const all = (selector: string): HTMLElement[] => Array.from(fixture.nativeElement.querySelectorAll(selector));
+
+    expect(all('ds-number-picker label').map((label) => label.textContent.trim())).toEqual(['Rok', 'Měsíc', 'Den']);
+    expect(all('ds-number-picker input').map((input) => input.title)).toEqual(['Rok', 'Měsíc', 'Den']);
+    expect(all('[id^=increment]').map((button) => button.getAttribute('aria-label'))).toEqual(['Zvýšit Rok', 'Zvýšit Měsíc', 'Zvýšit Den']);
+  });
 });
 
 // declare a test component

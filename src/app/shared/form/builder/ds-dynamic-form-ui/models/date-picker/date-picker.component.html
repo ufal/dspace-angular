@@ -9,7 +9,6 @@
     </legend>
   }
   <ds-number-picker
-    tabindex="0"
     [id]="model.id + '_year'"
     [disabled]="model.disabled"
     [min]="minYear"
@@ -19,7 +18,7 @@
     [(ngModel)]="initialYear"
     [value]="year"
     [invalid]="showErrorMessages"
-    [placeholder]="'form.date-picker.placeholder.year' | translate"
+    [placeholder]="'form.date-picker.placeholder.year'"
     [widthClass]="'four-digits'"
     (blur)="onBlur($event)"
     (change)="onChange($event)"
@@ -27,7 +26,6 @@
   ></ds-number-picker>
 
   <ds-number-picker class="date-month"
-    tabindex="0"
     [id]="model.id + '_month'"
     [min]="minMonth"
     [max]="maxMonth"
@@ -35,7 +33,7 @@
     [size]="2"
     [(ngModel)]="initialMonth"
     [value]="month"
-    [placeholder]="'form.date-picker.placeholder.month' | translate"
+    [placeholder]="'form.date-picker.placeholder.month'"
     [disabled]="!year || model.disabled"
     [widthClass]="'two-digits'"
     (blur)="onBlur($event)"
@@ -44,7 +42,6 @@
   ></ds-number-picker>
 
   <ds-number-picker class="date-day"
-    tabindex="0"
     [id]="model.id + '_day'"
     [min]="minDay"
     [max]="maxDay"
@@ -52,7 +49,7 @@
     [size]="2"
     [(ngModel)]="initialDay"
     [value]="day"
-    [placeholder]="'form.date-picker.placeholder.day' | translate"
+    [placeholder]="'form.date-picker.placeholder.day'"
     [disabled]="!month || model.disabled"
     [widthClass]="'two-digits'"
     (blur)="onBlur($event)"

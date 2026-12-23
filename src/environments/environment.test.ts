@@ -15,14 +15,7 @@ export const environment: BuildConfig = {
     transferState: true,
     replaceRestUrl: false,
     excludePathPatterns: [
-      {
-        pattern: '^/communities/[a-f0-9-]{36}/browse(/.*)?$',
-        flag: 'i',
-      },
-      {
-        pattern: '^/collections/[a-f0-9-]{36}/browse(/.*)?$',
-        flag: 'i',
-      },
+      { pattern: '^/(communities|collections)/[a-fA-F0-9-]{36}/(browse|search)' },
       { pattern: '^/browse/' },
       { pattern: '^/search' },
       { pattern: '^/community-list$' },
@@ -293,6 +286,8 @@ export const environment: BuildConfig = {
       pageSize: 5,
       // Show the bitstream access status label
       showAccessStatuses: false,
+      // Link a restricted bitstream to the vanilla request-a-copy form instead of the CLARIN licence gate
+      enableRequestACopyLink: false,
     },
   },
   community: {
@@ -481,4 +476,6 @@ export const environment: BuildConfig = {
   accessibility: {
     cookieExpirationDuration: 7,
   },
+
+  signpostingEnabled: true,
 };
